@@ -111,6 +111,7 @@ class PortfolioAggregator:
         stmt = (
             select(Document)
             .options(selectinload(Document.chunks), selectinload(Document.triage_result))
+            .where(Document.deleted_at.is_(None))
             .order_by(Document.created_at.desc())
         )
 
@@ -127,7 +128,7 @@ class PortfolioAggregator:
         for doc in documents:
             c_party = self._extract_counterparty(doc)
 
-            if counterparty and c_party and counterparty.lower() not in c_party.lower():
+            if counterparty and (not c_party or counterparty.lower() not in c_party.lower()):
                 continue
 
             # Analyze chunks
@@ -225,16 +226,16 @@ class PortfolioAggregator:
                 select(Document)
                 .join(DocumentEntity, DocumentEntity.document_id == Document.id)
                 .options(selectinload(Document.chunks), selectinload(Document.triage_result))
-                .where(DocumentEntity.entity_id == entity.id)
+                .where(DocumentEntity.entity_id == entity.id, Document.deleted_at.is_(None))
             )
             linked_docs = list(doc_entities_res.scalars().all())
 
         # If no explicit entity link, search triage results for party name
         if not linked_docs:
             all_docs_res = await self.db.execute(
-                select(Document).options(
-                    selectinload(Document.chunks), selectinload(Document.triage_result)
-                )
+                select(Document)
+                .options(selectinload(Document.chunks), selectinload(Document.triage_result))
+                .where(Document.deleted_at.is_(None))
             )
             all_docs = list(all_docs_res.scalars().all())
             for d in all_docs:
@@ -344,7 +345,7 @@ class PortfolioAggregator:
         doc_res = await self.db.execute(
             select(Document)
             .options(selectinload(Document.chunks), selectinload(Document.triage_result))
-            .where(Document.id == document_id)
+            .where(Document.id == document_id, Document.deleted_at.is_(None))
         )
         target_doc = doc_res.scalar_one_or_none()
         if not target_doc:
@@ -366,9 +367,9 @@ class PortfolioAggregator:
 
         # 2. Fetch all portfolio documents
         all_docs_res = await self.db.execute(
-            select(Document).options(
-                selectinload(Document.chunks), selectinload(Document.triage_result)
-            )
+            select(Document)
+            .options(selectinload(Document.chunks), selectinload(Document.triage_result))
+            .where(Document.deleted_at.is_(None))
         )
         portfolio_docs = list(all_docs_res.scalars().all())
 
@@ -462,6 +463,7 @@ class PortfolioAggregator:
         docs_res = await self.db.execute(
             select(Document)
             .options(selectinload(Document.triage_result))
+            .where(Document.deleted_at.is_(None))
             .order_by(Document.created_at.asc())
         )
         documents = list(docs_res.scalars().all())
@@ -565,6 +567,7 @@ class PortfolioAggregator:
         stmt = (
             select(Document)
             .options(selectinload(Document.chunks), selectinload(Document.triage_result))
+            .where(Document.deleted_at.is_(None))
             .order_by(Document.created_at.desc())
         )
         if contract_type and contract_type.lower() != "all":
@@ -631,7 +634,9 @@ class PortfolioAggregator:
     async def compute_portfolio_summary(self) -> PortfolioSummary:
         """Compute high-level executive overview for portfolio intelligence."""
         docs_res = await self.db.execute(
-            select(Document).options(selectinload(Document.triage_result))
+            select(Document)
+            .options(selectinload(Document.triage_result))
+            .where(Document.deleted_at.is_(None))
         )
         docs = list(docs_res.scalars().all())
 

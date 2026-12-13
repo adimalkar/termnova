@@ -105,8 +105,8 @@ class GraphBuilder:
         if not doc:
             return []
 
-        # Query other documents
-        stmt = select(Document).where(Document.id != document_id)
+        # Query other active documents
+        stmt = select(Document).where(Document.id != document_id, Document.deleted_at.is_(None))
         res = await self.session.execute(stmt)
         other_docs = res.scalars().all()
         if not other_docs:
@@ -160,18 +160,20 @@ class GraphBuilder:
                     if rel:
                         created_relationships.append(rel)
 
-            # Check if current is SOW belonging to parent MSA
-            elif doc_type == "sow" and target_type == "msa":
-                # Check for shared party names
-                if await self._share_parties(doc.id, target_doc.id):
-                    rel = await self._add_relationship_if_missing(
-                        source_id=doc.id,
-                        target_id=target_doc.id,
-                        rel_type="parent_sow",
-                        metadata={"auto_detected": True, "rule": "shared_party_msa_sow"},
-                    )
-                    if rel:
-                        created_relationships.append(rel)
+            # Check if current is SOW belonging to parent MSA with shared party names
+            elif (
+                doc_type == "sow"
+                and target_type == "msa"
+                and await self._share_parties(doc.id, target_doc.id)
+            ):
+                rel = await self._add_relationship_if_missing(
+                    source_id=doc.id,
+                    target_id=target_doc.id,
+                    rel_type="parent_sow",
+                    metadata={"auto_detected": True, "rule": "shared_party_msa_sow"},
+                )
+                if rel:
+                    created_relationships.append(rel)
 
         return created_relationships
 
@@ -237,8 +239,12 @@ class GraphBuilder:
         edges: list[GraphEdge] = []
         entity_nodes: list[GraphNode] = []
 
-        # 1. Fetch all documents (or traverse from root)
-        doc_stmt = select(Document).order_by(Document.upload_timestamp.desc())
+        # 1. Fetch all active documents (or traverse from root)
+        doc_stmt = (
+            select(Document)
+            .where(Document.deleted_at.is_(None))
+            .order_by(Document.upload_timestamp.desc())
+        )
         doc_res = await self.session.execute(doc_stmt)
         all_docs = doc_res.scalars().all()
 
@@ -363,7 +369,7 @@ class GraphBuilder:
     async def get_document_stack(self, root_document_id: uuid.UUID) -> DocumentStack:
         """Construct hierarchical tree view for document stack view."""
         root_doc = await self.session.get(Document, root_document_id)
-        if not root_doc:
+        if not root_doc or root_doc.deleted_at is not None:
             raise ValueError(f"Document {root_document_id} not found")
 
         root_meta = root_doc.metadata_ or {}
@@ -410,7 +416,7 @@ class GraphBuilder:
                 continue
 
             child_doc = await self.session.get(Document, child_doc_id)
-            if child_doc:
+            if child_doc and child_doc.deleted_at is None:
                 seen_child_ids.add(child_doc.id)
                 total_descendants += 1
                 c_meta = child_doc.metadata_ or {}

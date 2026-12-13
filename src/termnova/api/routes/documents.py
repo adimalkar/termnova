@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from termnova.api.dependencies import (
     get_db_session,
+    get_redis_client,
     get_repository,
     get_settings,
     get_tenant_context,
@@ -45,6 +46,7 @@ from termnova.db.models import (
     StoredObject,
 )
 from termnova.db.repository import ContractRepository
+from termnova.intelligence.cache import IntelligenceCache
 from termnova.language import detect_language
 from termnova.operations.jobs import create_ingestion_job, mark_outbox_published
 from termnova.pipeline.celery_app import celery_app
@@ -483,6 +485,7 @@ async def delete_contract(
     tenant: TenantContext = Depends(get_tenant_context),
     repo: ContractRepository = Depends(get_repository),
     settings: Settings = Depends(get_settings),
+    redis_client=Depends(get_redis_client),
 ):
     """Delete a contract and its associated vector chunks from the database."""
     document = await repo.get_document(document_id)
@@ -554,6 +557,13 @@ async def delete_contract(
             logger.warning(
                 "Original object deletion failed", key=stored_object.object_key, error=str(exc)
             )
+    await repo.session.commit()
+    if redis_client is not None:
+        try:
+            await IntelligenceCache.invalidate_org(tenant.organization_id, redis_client)
+            await redis_client.incr(f"rag:corpus_version:{tenant.organization_id}")
+        except Exception as exc:
+            logger.warning("Cache invalidation after document deletion failed", error=str(exc))
     return None
 
 

@@ -79,7 +79,9 @@ class ContractRepository:
     async def count_document_chunks(self, document_id: uuid.UUID) -> int:
         """Count chunks for one document without materializing their text or embeddings."""
         result = await self.session.execute(
-            select(func.count(Chunk.id)).where(Chunk.document_id == document_id)
+            select(func.count(Chunk.id))
+            .join(Document, Chunk.document_id == Document.id)
+            .where(Chunk.document_id == document_id, Document.deleted_at.is_(None))
         )
         return int(result.scalar() or 0)
 
@@ -136,7 +138,12 @@ class ContractRepository:
 
     async def get_chunks_by_document(self, document_id: uuid.UUID) -> list[Chunk]:
         """Retrieve all chunks belonging to a document ordered by index."""
-        stmt = select(Chunk).where(Chunk.document_id == document_id).order_by(Chunk.chunk_index)
+        stmt = (
+            select(Chunk)
+            .join(Document, Chunk.document_id == Document.id)
+            .where(Chunk.document_id == document_id, Document.deleted_at.is_(None))
+            .order_by(Chunk.chunk_index)
+        )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
@@ -144,7 +151,11 @@ class ContractRepository:
         self, document_ids: list[uuid.UUID] | None = None
     ) -> list[tuple[Chunk, str]]:
         """Fetch all chunks with their associated document filename, optionally scoped to specific document IDs."""
-        stmt = select(Chunk, Document.filename).join(Document, Chunk.document_id == Document.id)
+        stmt = (
+            select(Chunk, Document.filename)
+            .join(Document, Chunk.document_id == Document.id)
+            .where(Document.deleted_at.is_(None))
+        )
         if document_ids is not None:
             if not document_ids:
                 return []
@@ -166,7 +177,7 @@ class ContractRepository:
         stmt = (
             select(Chunk, Document.filename, distance)
             .join(Document, Chunk.document_id == Document.id)
-            .where(Chunk.embedding.isnot(None))
+            .where(Document.deleted_at.is_(None), Chunk.embedding.isnot(None))
             .order_by(distance)
             .limit(top_k)
         )
@@ -194,7 +205,7 @@ class ContractRepository:
         stmt = (
             select(Chunk, Document.filename, rank)
             .join(Document, Chunk.document_id == Document.id)
-            .where(Chunk.content_tsv.op("@@")(ts_query))
+            .where(Document.deleted_at.is_(None), Chunk.content_tsv.op("@@")(ts_query))
             .order_by(rank.desc())
             .limit(top_k)
         )
@@ -216,7 +227,7 @@ class ContractRepository:
         stmt = (
             select(Chunk, Document.filename)
             .join(Document, Chunk.document_id == Document.id)
-            .where(Chunk.content.ilike(f"%{terms[0]}%"))
+            .where(Document.deleted_at.is_(None), Chunk.content.ilike(f"%{terms[0]}%"))
             .limit(top_k)
         )
         result = await self.session.execute(stmt)
