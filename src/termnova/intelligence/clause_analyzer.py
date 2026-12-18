@@ -1,6 +1,7 @@
 import re
 import uuid
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Literal
 
 import structlog
 
@@ -218,7 +219,7 @@ class ClausePresenceAnalyzer:
 
     def analyze_chunks(
         self,
-        chunks: list[dict[str, Any] | str | Any],
+        chunks: Sequence[dict[str, Any] | str | Any],
     ) -> dict[str, HeatmapCell]:
         """
         Scan chunks to detect presence of all 15 standard clause categories.
@@ -298,7 +299,9 @@ class ClausePresenceAnalyzer:
             excerpt = excerpt + "..."
         return excerpt[:max_len]
 
-    def _classify_clause_risk(self, category: str, text: str) -> str:
+    def _classify_clause_risk(
+        self, category: str, text: str
+    ) -> Literal["low", "medium", "high", "critical"]:
         """Heuristic risk classification for detected clauses."""
         text_lower = text.lower()
 

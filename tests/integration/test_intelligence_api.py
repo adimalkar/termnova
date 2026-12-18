@@ -52,6 +52,45 @@ async def test_clause_heatmap_endpoint(api_client: AsyncClient, test_session: As
     data_filtered = resp_filtered.json()
     assert any(r["document_id"] == str(doc.id) for r in data_filtered["rows"])
 
+    # Real uploads store file extension in file_type (e.g., "pdf") and detected contract type in TriageResult
+    pdf_msa_doc = Document(
+        id=uuid.uuid4(),
+        filename="real_upload_msa.pdf",
+        file_type="pdf",
+        processing_status="completed",
+        metadata_={"parties": ["Real Upload LLC"]},
+    )
+    test_session.add(pdf_msa_doc)
+    await test_session.flush()
+    test_session.add_all(
+        [
+            Chunk(
+                document_id=pdf_msa_doc.id,
+                chunk_index=0,
+                content="Limitation of liability is capped at $250,000.",
+                page_number=1,
+            ),
+            TriageResult(
+                document_id=pdf_msa_doc.id,
+                contract_type_detected="msa",
+                urgency_score=30,
+                urgency_factors={"parties": ["Real Upload LLC"], "financial_value": 250000.0},
+            ),
+        ]
+    )
+    await test_session.commit()
+
+    resp_msa = await api_client.get("/api/v1/intelligence/clause-heatmap?contract_type=msa")
+    assert resp_msa.status_code == 200
+    assert any(r["document_id"] == str(pdf_msa_doc.id) for r in resp_msa.json()["rows"])
+
+    resp_value_trends = await api_client.get(
+        "/api/v1/intelligence/trends?metric=value&period=monthly"
+    )
+    assert resp_value_trends.status_code == 200
+    assert resp_value_trends.json()["metric"] == "value"
+    assert len(resp_value_trends.json()["data_points"]) >= 1
+
 
 @pytest.mark.integration
 @pytest.mark.asyncio
