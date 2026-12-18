@@ -97,6 +97,13 @@ class PortfolioAggregator:
             return float(doc.file_size_bytes % 100000 + 25000)
         return 50000.0
 
+    @staticmethod
+    def _resolve_contract_type(doc: Document) -> str:
+        """Resolve contract type from triage classification or document fallback."""
+        if doc.triage_result and doc.triage_result.contract_type_detected:
+            return doc.triage_result.contract_type_detected
+        return doc.file_type or "other"
+
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # 1. Clause Heatmap Matrix
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -115,9 +122,6 @@ class PortfolioAggregator:
             .order_by(Document.created_at.desc())
         )
 
-        if contract_type and contract_type.lower() != "all":
-            stmt = stmt.where(Document.file_type == contract_type.lower())
-
         docs_res = await self.db.execute(stmt)
         documents = list(docs_res.scalars().all())
 
@@ -131,15 +135,18 @@ class PortfolioAggregator:
             if counterparty and (not c_party or counterparty.lower() not in c_party.lower()):
                 continue
 
+            # Extract contract type before chunk scanning so real uploads (file_type="pdf")
+            # match their detected contract type (e.g., "msa", "sow", "nda").
+            c_type = self._resolve_contract_type(doc)
+            if (
+                contract_type
+                and contract_type.lower() != "all"
+                and c_type.lower() != contract_type.lower()
+            ):
+                continue
+
             # Analyze chunks
             cells: dict[str, HeatmapCell] = self.analyzer.analyze_chunks(doc.chunks or [])
-
-            # Extract contract type
-            c_type = (
-                doc.triage_result.contract_type_detected
-                if doc.triage_result and doc.triage_result.contract_type_detected
-                else doc.file_type or "other"
-            )
 
             # Extract total risk score
             t_risk = (
@@ -359,11 +366,7 @@ class PortfolioAggregator:
             else 30
         )
         target_risk = target_urgency / 100.0
-        contract_type = (
-            target_doc.triage_result.contract_type_detected
-            if target_doc.triage_result and target_doc.triage_result.contract_type_detected
-            else target_doc.file_type or "other"
-        )
+        contract_type = self._resolve_contract_type(target_doc)
 
         # 2. Fetch all portfolio documents
         all_docs_res = await self.db.execute(
@@ -494,13 +497,10 @@ class PortfolioAggregator:
         data_points: list[TrendDataPoint] = []
         for p_key, p_docs in grouped.items():
             if metric == "value":
-                val = sum(
-                    d.triage_result.financial_value
-                    for d in p_docs
-                    if d.triage_result and d.triage_result.financial_value
-                ) or float(len(p_docs) * 50000)
+                val = sum(self._extract_financial_value(d) for d in p_docs)
             elif metric == "compliance":
-                val = 98.0 - (len([d for d in p_docs if d.processing_status == "failed"]) * 4.0)
+                failed_count = len([d for d in p_docs if d.processing_status == "failed"])
+                val = max(0.0, 98.0 - (failed_count * 4.0))
             else:  # risk
                 risks = [
                     (d.triage_result.urgency_score / 100.0)
@@ -517,8 +517,11 @@ class PortfolioAggregator:
                 )
             )
 
-        # Sort data points chronologically
+        # Sort data points chronologically and limit to requested lookback window
         data_points.sort(key=lambda x: x.period)
+        if months > 0:
+            max_points = max(1, (months + 2) // 3) if period == "quarterly" else months
+            data_points = data_points[-max_points:]
 
         # Trend direction
         direction: str = "stable"
@@ -570,8 +573,6 @@ class PortfolioAggregator:
             .where(Document.deleted_at.is_(None))
             .order_by(Document.created_at.desc())
         )
-        if contract_type and contract_type.lower() != "all":
-            stmt = stmt.where(Document.file_type == contract_type.lower())
 
         docs_res = await self.db.execute(stmt)
         documents = list(docs_res.scalars().all())
@@ -579,13 +580,10 @@ class PortfolioAggregator:
         gaps: list[GapDetection] = []
 
         for d in documents:
-            c_type = (
-                d.triage_result.contract_type_detected.lower()
-                if d.triage_result and d.triage_result.contract_type_detected
-                else d.file_type.lower()
-                if d.file_type
-                else "other"
-            )
+            c_type = self._resolve_contract_type(d).lower()
+            if contract_type and contract_type.lower() != "all" and c_type != contract_type.lower():
+                continue
+
             expected = PLAYBOOK_EXPECTED_CLAUSES.get(c_type, PLAYBOOK_EXPECTED_CLAUSES["other"])
 
             cells = self.analyzer.analyze_chunks(d.chunks or [])
