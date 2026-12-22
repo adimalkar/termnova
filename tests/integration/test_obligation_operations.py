@@ -919,3 +919,103 @@ async def test_automation_freezes_recurring_alert_policy_and_cancels_terminal_wo
     assert cancelled.cancelled_alerts == 6
     statuses = set((await test_session.scalars(select(ObligationAlert.status))).all())
     assert statuses == {"cancelled"}
+
+
+async def test_automation_skips_instances_of_waived_parent_before_first_schedule(
+    test_session, test_settings
+):
+    fact = await _verified_payment_fact(test_session, test_settings)
+    owner = await _member(test_session, "waived-recurring-owner@example.com")
+    now = datetime(2026, 9, 12, 12, tzinfo=UTC)
+    service = ObligationService(test_session, test_session.info["organization_id"])
+    obligation, _ = await service.create_from_fact(
+        fact.id,
+        actor_subject="legal@example.com",
+        owner_membership_id=owner.id,
+        due_at=now + timedelta(days=1),
+        recurrence_rule={"rrule": "FREQ=WEEKLY;COUNT=2", "timezone": "UTC"},
+        lead_time_days=2,
+        escalation_policy={"steps": [{"after_days": 1, "recipient": "owner"}]},
+    )
+    recurring = RecurringObligationService(test_session, test_session.info["organization_id"])
+    instances, created_count = await recurring.materialize(
+        obligation.id,
+        window_start=now - timedelta(days=1),
+        window_end=now + timedelta(days=30),
+        actor_subject="legal@example.com",
+    )
+    assert created_count == 2
+    assert all(item.status == "scheduled" for item in instances)
+
+    await service.transition(
+        obligation.id,
+        to_status="waived",
+        expected_revision=obligation.revision,
+        actor_membership_id=owner.id,
+        actor_subject=owner.subject,
+        may_manage=True,
+        reason="Parent obligation waived before scheduler ran.",
+    )
+
+    automation = ObligationAutomationService(test_session, test_session.info["organization_id"])
+    result = await automation.run_cycle(now=now, horizon_days=30, lookback_days=1)
+
+    assert result.materialized_instances == 0
+    assert result.scheduled_alerts == 0
+    assert result.ready_alerts == 0
+    assert result.cancelled_alerts == 0
+    assert (await test_session.scalars(select(ObligationAlert))).all() == []
+    assert (await test_session.scalars(select(OutboxEvent))).all() == []
+
+
+async def test_automation_does_not_schedule_later_instances_after_parent_completed(
+    test_session, test_settings
+):
+    fact = await _verified_payment_fact(test_session, test_settings)
+    owner = await _member(test_session, "completed-recurring-owner@example.com")
+    now = datetime(2026, 9, 12, 12, tzinfo=UTC)
+    service = ObligationService(test_session, test_session.info["organization_id"])
+    obligation, _ = await service.create_from_fact(
+        fact.id,
+        actor_subject="legal@example.com",
+        owner_membership_id=owner.id,
+        due_at=now + timedelta(days=1),
+        recurrence_rule={"rrule": "FREQ=WEEKLY;COUNT=2", "timezone": "UTC"},
+        lead_time_days=2,
+        escalation_policy={"steps": [{"after_days": 1, "recipient": "owner"}]},
+    )
+    recurring = RecurringObligationService(test_session, test_session.info["organization_id"])
+    instances, created_count = await recurring.materialize(
+        obligation.id,
+        window_start=now - timedelta(days=1),
+        window_end=now + timedelta(days=30),
+        actor_subject="legal@example.com",
+    )
+    assert created_count == 2
+
+    automation = ObligationAutomationService(test_session, test_session.info["organization_id"])
+    initial = await automation.run_cycle(now=now, horizon_days=5, lookback_days=1)
+    assert initial.scheduled_alerts == 3
+    assert initial.ready_alerts == 1
+    assert len((await test_session.scalars(select(OutboxEvent))).all()) == 1
+
+    await service.transition(
+        obligation.id,
+        to_status="completed",
+        expected_revision=obligation.revision,
+        actor_membership_id=owner.id,
+        actor_subject=owner.subject,
+        may_manage=True,
+        reason="Parent obligation settled early.",
+    )
+
+    followup = await automation.run_cycle(now=now, horizon_days=30, lookback_days=1)
+    assert followup.cancelled_alerts == 3
+    assert followup.scheduled_alerts == 0
+    assert followup.ready_alerts == 0
+
+    alerts = list((await test_session.scalars(select(ObligationAlert))).all())
+    assert len(alerts) == 3
+    assert {item.status for item in alerts} == {"cancelled"}
+    assert {item.obligation_instance_id for item in alerts} == {instances[0].id}
+    assert len((await test_session.scalars(select(OutboxEvent))).all()) == 1
