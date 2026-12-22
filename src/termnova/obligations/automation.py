@@ -224,8 +224,12 @@ class ObligationAutomationService:
         instances = list(
             (
                 await self.session.scalars(
-                    select(ObligationInstance).where(
+                    select(ObligationInstance)
+                    .join(Obligation, Obligation.id == ObligationInstance.obligation_id)
+                    .where(
                         ObligationInstance.organization_id == self.organization_id,
+                        Obligation.organization_id == self.organization_id,
+                        Obligation.status.in_(ACTIVE_STATES),
                         ObligationInstance.status.in_(ACTIVE_STATES | {"scheduled"}),
                         ObligationInstance.due_at <= horizon_end,
                     )
