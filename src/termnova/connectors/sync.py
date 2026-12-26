@@ -16,6 +16,10 @@ from termnova.db.models import (
     LogicalDocument,
 )
 
+PENDING_FETCH_STATUSES = frozenset(
+    {"discovered", "content_changed", "restored", "failed", "retry_fetch"}
+)
+
 
 @dataclass(frozen=True)
 class SourceItemSnapshot:
@@ -133,7 +137,7 @@ class ConnectorSyncService:
                 (snapshot.source_revision and snapshot.source_revision != item.source_revision)
                 or (snapshot.content_hash and snapshot.content_hash != item.content_hash)
             )
-            pending_fetch = item.status in {"discovered", "content_changed", "restored", "failed"}
+            pending_fetch = item.status in PENDING_FETCH_STATUSES
             moved = snapshot.name != item.name or snapshot.container_path != item.container_path
             permissions_changed = snapshot.permissions_hash != item.permissions_hash
             restored = item.status in {"access_revoked", "missing"} and snapshot.accessible
@@ -156,8 +160,8 @@ class ConnectorSyncService:
             item.name = snapshot.name
             item.mime_type = snapshot.mime_type
             item.size_bytes = snapshot.size_bytes
-            item.source_revision = snapshot.source_revision
-            item.content_hash = snapshot.content_hash
+            item.source_revision = snapshot.source_revision or item.source_revision
+            item.content_hash = snapshot.content_hash or item.content_hash
             item.container_path = snapshot.container_path
             item.web_url = snapshot.web_url
             item.permissions_hash = snapshot.permissions_hash
