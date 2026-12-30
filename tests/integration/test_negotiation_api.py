@@ -197,3 +197,65 @@ async def test_update_and_delete_track(api_client: AsyncClient, test_session: As
     # Verify 404 on get
     resp_get = await api_client.get(f"/api/v1/negotiations/{t.id}")
     assert resp_get.status_code == 404
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_non_consecutive_and_reverse_version_diff(
+    api_client: AsyncClient, test_session: AsyncSession
+):
+    """Verify dynamic diff endpoints for non-consecutive and reverse version pairs return 200."""
+    t = NegotiationTrack(
+        name="Multi-Round Cloud Agreement",
+        counterparty="Nebula Cloud",
+        contract_type="vendor",
+    )
+    test_session.add(t)
+    await test_session.commit()
+    await test_session.refresh(t)
+
+    versions = [
+        (
+            "round_v1.txt",
+            "internal",
+            b"ARTICLE 1: LIABILITY\nTotal liability is capped at $500,000.\n\n"
+            b"ARTICLE 2: PAYMENT\nInvoices are due Net 30 days.",
+        ),
+        (
+            "round_v2.txt",
+            "counterparty",
+            b"ARTICLE 1: LIABILITY\nTotal liability is capped at $2,000,000.\n\n"
+            b"ARTICLE 2: PAYMENT\nInvoices are due Net 60 days.",
+        ),
+        (
+            "round_v3.txt",
+            "internal",
+            b"ARTICLE 1: LIABILITY\nTotal liability is capped at $1,000,000.\n\n"
+            b"ARTICLE 2: PAYMENT\nInvoices are due Net 45 days.",
+        ),
+    ]
+    for filename, source, content in versions:
+        resp = await api_client.post(
+            f"/api/v1/negotiations/{t.id}/versions",
+            files={"file": (filename, io.BytesIO(content), "text/plain")},
+            data={"source": source, "notes": f"Uploaded {filename}"},
+        )
+        assert resp.status_code == 201
+
+    resp_skip = await api_client.get(
+        f"/api/v1/negotiations/{t.id}/diff?from_version=1&to_version=3"
+    )
+    assert resp_skip.status_code == 200
+    skip_data = resp_skip.json()
+    assert skip_data["from_version"] == 1
+    assert skip_data["to_version"] == 3
+    assert skip_data["total_changes"] >= 1
+    assert all(c["created_at"] for c in skip_data["changes"])
+
+    resp_rev = await api_client.get(f"/api/v1/negotiations/{t.id}/diff?from_version=3&to_version=1")
+    assert resp_rev.status_code == 200
+    rev_data = resp_rev.json()
+    assert rev_data["from_version"] == 3
+    assert rev_data["to_version"] == 1
+    assert rev_data["total_changes"] >= 1
+    assert all(c["created_at"] for c in rev_data["changes"])

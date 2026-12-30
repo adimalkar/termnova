@@ -1,6 +1,7 @@
 """REST API Router for Contract Negotiation Tracking, Version Diffing, and Concession Ledgers."""
 
 import uuid
+from datetime import UTC, datetime
 from typing import Literal
 
 import structlog
@@ -531,7 +532,7 @@ async def get_version_diff(
                 concession_party=concession.concession_party,
                 concession_summary=concession.concession_summary,
                 significance=concession.significance,
-                created_at=func.now(),
+                created_at=datetime.now(UTC),
             )
         )
 
